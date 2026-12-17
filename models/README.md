@@ -1,7 +1,3 @@
-# TRIAD model storage
+# TRIAD native model
 
-Weights are stored privately on Hugging Face at https://huggingface.co/Raj1908/triad-hindi-v1.
-
-The default configuration selects the recovered step-100 snapshot by its exact commit. Original V1 weights remain available in the repository history. The CLI downloads the starting model into the Hugging Face cache and saves trained model files in the configured local runtime directory. Do not add model binaries to GitHub.
-
-Model names and folders are TRIAD-specific; the architecture remains compatible with its pretrained upstream implementation.
+Training creates `models/native/latest.pt` and `models/native/best.pt`. These contain model weights, tokenizer vocabulary, configuration, epoch and validation loss. No trained native checkpoint is included. Only load trusted checkpoints. The previous fine-tuned checkpoint cannot initialize this architecture.

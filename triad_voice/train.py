@@ -1,108 +1,90 @@
-"""Storage-aware single-node GPU fine-tuning."""
 import json
 import os
-import shutil
-import subprocess
-import sys
-import time
+import random
+from functools import partial
 from pathlib import Path
+import torch
+import torch.nn.functional as F
+from torch.utils.data import DataLoader
+from .data import HindiDataset, collate, read_manifest
+from .model import TriadTTS
+from .tokenizer import Tokenizer
 
-def download_start(config):
-    from huggingface_hub import snapshot_download
-    sub = config["subfolder"].strip("/")
-    patterns = [sub + "/*"] if sub else [
-        "config.json", "generation_config.json", "*.safetensors",
-        "pytorch_model.bin", "*.index.json", "training_metadata.json"]
-    root = Path(snapshot_download(repo_id=config["model_repo"],
-                                  revision=config["revision"], token=True,
-                                  allow_patterns=patterns))
-    return root / sub if sub else root
+def loss_fn(model, batch, device, guide_weight):
+    ids, lengths, target, frames, steps = (x.to(device) for x in batch)
+    pred, stops, attention = model(ids, lengths, target)
+    mask = torch.arange(target.shape[1], device=device)[None, :] < frames[:, None]
+    spec_loss = ((pred - target).abs() * mask[:, :, None]).sum() / (mask.sum() * target.shape[-1])
+    positions = torch.arange(stops.shape[1], device=device)[None, :]
+    valid = positions < steps[:, None]
+    stop_target = (positions == (steps[:, None] - 1)).float()
+    bce = F.binary_cross_entropy_with_logits(stops, stop_target, reduction="none")
+    stop_loss = (bce * valid * (1 + 4 * stop_target)).sum() / valid.sum()
+    s = positions.float() / steps[:, None].clamp_min(1)
+    x = torch.arange(ids.shape[1], device=device)[None, :].float() / lengths[:, None].clamp_min(1)
+    guide = 1 - torch.exp(-((s[:, :, None] - x[:, None, :]) ** 2) / 0.08)
+    guide_loss = (attention * guide * valid[:, :, None]).sum() / valid.sum()
+    return spec_loss + 0.1 * stop_loss + guide_weight * guide_loss
 
-def train(config, work):
-    import torch
-    from huggingface_hub import HfApi
-    if not HfApi().model_info(config["model_repo"], token=True).private:
-        raise RuntimeError("Expected a private model repository")
-    backend = work / "backend"
-    dataset = work / "dataset"
-    output = work / "output"
-    if output.exists() and any(output.iterdir()):
-        raise RuntimeError("Output already exists. Back it up and use a new work directory.")
-    for split in ("train", "test"):
-        if not (dataset / (split + ".parquet")).is_file():
-            raise RuntimeError("Run prepare before training")
-    expected = {k: config[k] for k in ("dataset","train_samples","eval_samples","min_duration","max_duration","seed")}
-    if json.loads((dataset / "settings.json").read_text()) != expected:
-        raise RuntimeError("Dataset settings changed. Run prepare again.")
-    start_model = download_start(config)
-    if not (start_model / "config.json").exists():
-        raise RuntimeError("Starting model config missing")
-    free = shutil.disk_usage(work).free / 1024**3
-    if free < config["min_free_gib"]:
-        raise RuntimeError(f"Only {free:.2f} GiB free after downloads; need {config['min_free_gib']} GiB")
-    gpus = torch.cuda.device_count()
-    if gpus < 1:
-        raise RuntimeError("Enable a CUDA GPU")
-    for gpu in range(gpus):
-        x = torch.ones(1, device=f"cuda:{gpu}")
-        assert (x + 1).item() == 2
-        del x
-    steps = int(config["steps"])
-    if steps < 1:
-        raise ValueError("steps must be positive")
-    args = {
-        "model_name_or_path": str(start_model),
-        "prompt_tokenizer_name": config["base_model"],
-        "description_tokenizer_name": config["description_tokenizer"],
-        "feature_extractor_name": config["base_model"],
-        "train_dataset_name": str(dataset),
-        "train_dataset_config_name": "default",
-        "train_split_name": "train",
-        "eval_dataset_name": str(dataset),
-        "eval_dataset_config_name": "default",
-        "eval_split_name": "test",
-        "target_audio_column_name": "audio",
-        "prompt_column_name": "text",
-        "description_column_name": "description",
-        "output_dir": str(output),
-        "save_to_disk": str(work / "processed"),
-        "temporary_save_to_disk": str(work / "codec_cache"),
-        "do_train": True, "do_eval": True,
-        "max_steps": steps, "learning_rate": config["learning_rate"],
-        "per_device_train_batch_size": 1, "per_device_eval_batch_size": 1,
-        "gradient_accumulation_steps": max(1, 8 // gpus),
-        "gradient_checkpointing": True, "freeze_text_encoder": True,
-        "dtype": "float16", "attn_implementation": "sdpa",
-        "torch_compile": False,
-        "min_duration_in_seconds": config["min_duration"],
-        "max_duration_in_seconds": config["max_duration"],
-        "audio_encoder_per_device_batch_size": 1,
-        "preprocessing_num_workers": 1, "dataloader_num_workers": 0,
-        "logging_steps": 5, "save_steps": steps, "save_total_limit": 1,
-        "eval_steps": steps, "save_codec_steps": 100,
-        "predict_with_generate": False, "compute_clap_similarity_metric": False,
-        "compute_noise_level_metric": False, "warmup_steps": min(20, steps // 10),
-        "lr_scheduler_type": "constant_with_warmup", "max_grad_norm": 1.0,
-        "report_to": [], "push_to_hub": False, "seed": config["seed"],
-    }
-    path = work / "training_config.json"
-    path.write_text(json.dumps(args, indent=2))
-    command = [sys.executable, "-m", "accelerate.commands.launch",
-               "--num_machines", "1", "--num_processes", str(gpus),
-               "--mixed_precision", "fp16", "--dynamo_backend", "no"]
-    if gpus > 1:
-        command.append("--multi_gpu")
-    command.extend(["training/run_parler_tts_training.py", str(path)])
-    env = os.environ.copy()
-    env["PYTHONPATH"] = str(backend) + os.pathsep + env.get("PYTHONPATH", "")
-    env.update(USE_TF="0", USE_FLAX="0", TOKENIZERS_PARALLELISM="false")
-    start = time.monotonic()
-    print("Starting model:", start_model, "GPUs:", gpus, "free GiB:", round(free, 2), flush=True)
-    subprocess.run(command, cwd=backend, env=env, check=True)
-    if not (output / "model.safetensors").is_file():
-        raise RuntimeError("Expected final weights were not exported")
-    (work / "completed.json").write_text(json.dumps({
-        "starting_model": str(start_model), "config": config,
-        "minutes": (time.monotonic() - start) / 60
-    }, indent=2))
-    print("Training complete:", output)
+def save(path, model, tokenizer, cfg, epoch, loss, best):
+    temp = path.with_suffix(".tmp")
+    torch.save({"weights": model.state_dict(), "vocab": tokenizer.vocab,
+                "config": cfg, "epoch": epoch, "validation_loss": loss, "best_loss": best}, temp)
+    os.replace(temp, path)
+
+def train(cfg, train_manifest, val_manifest, output, resume=None):
+    random.seed(cfg["seed"])
+    torch.manual_seed(cfg["seed"])
+    train_rows, val_rows = read_manifest(train_manifest), read_manifest(val_manifest)
+    if {p for p, _ in train_rows} & {p for p, _ in val_rows}:
+        raise ValueError("Training and validation audio paths overlap")
+    output = Path(output)
+    output.mkdir(parents=True, exist_ok=True)
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    start, best = 0, float("inf")
+    if resume:
+        checkpoint = torch.load(resume, map_location="cpu", weights_only=True)
+        for key in ("hidden","attention","n_fft","hop","reduction","sample_rate"):
+            if cfg[key] != checkpoint["config"][key]:
+                raise ValueError("Resume configuration mismatch: " + key)
+        tokenizer = Tokenizer(checkpoint["vocab"])
+        start = checkpoint["epoch"]
+        best = checkpoint.get("best_loss", float("inf"))
+    else:
+        tokenizer = Tokenizer.fit(t for _, t in train_rows)
+    model = TriadTTS(len(tokenizer), cfg).to(device)
+    if resume:
+        model.load_state_dict(checkpoint["weights"])
+    optimizer = torch.optim.AdamW(model.parameters(), lr=cfg["learning_rate"])
+    loaders = [DataLoader(HindiDataset(rows, tokenizer, cfg), batch_size=cfg["batch_size"],
+                          shuffle=(i == 0), collate_fn=partial(collate, reduction=cfg["reduction"]))
+               for i, rows in enumerate((train_rows, val_rows))]
+    print("Device:", device, "parameters:", sum(p.numel() for p in model.parameters()), flush=True)
+    for epoch in range(start + 1, start + cfg["epochs"] + 1):
+        totals = []
+        for training, loader in zip((True, False), loaders):
+            model.train(training)
+            total = count = 0
+            with torch.set_grad_enabled(training):
+                for i, batch in enumerate(loader):
+                    if training:
+                        optimizer.zero_grad(set_to_none=True)
+                    loss = loss_fn(model, batch, device, cfg["guide_weight"])
+                    if not torch.isfinite(loss):
+                        raise RuntimeError("Non-finite loss")
+                    if training:
+                        loss.backward()
+                        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                        optimizer.step()
+                    total += loss.item() * batch[0].shape[0]
+                    count += batch[0].shape[0]
+                    if training and (i + 1) % 20 == 0:
+                        print(f"epoch {epoch} batch {i+1}/{len(loader)} loss {loss.item():.4f}", flush=True)
+            totals.append(total / count)
+        tr, val = totals
+        improved = val < best
+        best = min(best, val)
+        if improved:
+            save(output / "best.pt", model, tokenizer, cfg, epoch, val, best)
+        save(output / "latest.pt", model, tokenizer, cfg, epoch, val, best)
+        print(f"epoch {epoch}: train={tr:.4f} val={val:.4f}", flush=True)

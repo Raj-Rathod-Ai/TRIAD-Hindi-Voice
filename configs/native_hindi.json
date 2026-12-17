@@ -1,0 +1,18 @@
+{
+  "sample_rate": 24000,
+  "n_fft": 1024,
+  "hop": 256,
+  "reduction": 4,
+  "hidden": 192,
+  "attention": 128,
+  "dropout": 0.1,
+  "max_chars": 220,
+  "max_seconds": 8,
+  "batch_size": 8,
+  "epochs": 20,
+  "learning_rate": 0.0003,
+  "seed": 42,
+  "griffin_lim_iters": 48,
+  "stop_threshold": 0.6,
+  "guide_weight": 0.15
+}
