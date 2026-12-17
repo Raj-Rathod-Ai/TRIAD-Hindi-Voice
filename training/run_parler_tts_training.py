@@ -443,7 +443,25 @@ def main():
                 batch["n_quantizers"] = num_codebooks
 
             with torch.no_grad():
-                labels = audio_decoder.encode(**batch)["audio_codes"]
+                # TRIAD_DAC_COMPATIBILITY_FIX
+                if getattr(audio_decoder.config, "model_type", "") == "dac":
+                    labels = audio_decoder.encode(
+                        input_values=batch["input_values"],
+                        n_quantizers=num_codebooks,
+                        return_dict=True
+                    )["audio_codes"]
+
+                    assert labels.ndim == 3, (
+                        f"Unexpected DAC shape: {labels.shape}"
+                    )
+
+                    assert labels.shape[1] == num_codebooks
+
+                    # Adapt DAC output to EnCodec-compatible format
+                    labels = labels.unsqueeze(0)
+
+                else:
+                    labels = audio_decoder.encode(**batch)["audio_codes"]
             output = {}
             output["len_audio"] = len_audio
             # (1, bsz, codebooks, seq_len) -> (bsz, seq_len, codebooks)
