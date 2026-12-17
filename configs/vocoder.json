@@ -1,0 +1,19 @@
+{
+  "sample_rate": 24000,
+  "n_fft": 1024,
+  "hop": 256,
+  "channels": 128,
+  "upsample": [
+    8,
+    8,
+    4
+  ],
+  "segment_frames": 32,
+  "batch_size": 12,
+  "epochs": 30,
+  "learning_rate": 0.0002,
+  "seed": 42,
+  "workers": 2,
+  "backup_every": 1,
+  "adversarial_after": 3
+}

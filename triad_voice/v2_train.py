@@ -3,6 +3,8 @@ import argparse
 import json
 import os
 import math
+import hashlib
+import subprocess
 from pathlib import Path
 from collections import Counter,defaultdict
 from datetime import timedelta
@@ -63,6 +65,8 @@ def main():
     out=Path(a.output)
     out.mkdir(parents=True,exist_ok=True)
     data=Path(a.dataset)
+    source_commit=subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip()
+    manifest_hashes={name:hashlib.sha256((data/name).read_bytes()).hexdigest() for name in ("train.jsonl","val.jsonl")}
     train=read_rows(data/"train.jsonl")
     val=read_rows(data/"val.jsonl")
     if {r["audio"] for r in train}&{r["audio"] for r in val}:
@@ -87,6 +91,8 @@ def main():
                 raise ValueError("V1 config mismatch: "+k)
         tokenizer=Tokenizer(old["vocab"]+[c for c in tokenizer.vocab if c not in old["vocab"]])
     if resumed:
+        if resumed.get("manifest_hashes") and resumed["manifest_hashes"]!=manifest_hashes:
+            raise ValueError("Dataset changed; use a separate fine-tune run")
         if resumed["classes"]!=classes:
             raise ValueError("Resume label set changed")
         for k in ("hidden","attention","n_fft","hop","reduction","sample_rate","condition_dim","postnet_channels"):
@@ -114,6 +120,8 @@ def main():
         for group in optimizer.param_groups: group["lr"]=cfg["learning_rate"]
         if resumed.get("scaler"): scaler.load_state_dict(resumed["scaler"])
         start,best,bad=resumed["epoch"],resumed["best_loss"],resumed.get("bad_epochs",0)
+        if resumed.get("torch_rng_state") is not None and world==1:
+            torch.set_rng_state(resumed["torch_rng_state"])
     sampler=BalancedSampler(weights,rank,world,cfg["seed"])
     collator=partial(collate_v2,reduction=cfg["reduction"])
     loader=DataLoader(ExpressiveDataset(train,tokenizer,cfg,classes),batch_size=cfg["batch_size"],
@@ -170,14 +178,16 @@ def main():
             bad=0 if improved else bad+1
             state={"weights":raw.state_dict(),"vocab":tokenizer.vocab,"classes":classes,"config":cfg,
                    "epoch":epoch,"validation_loss":value,"best_loss":best,"bad_epochs":bad,
-                   "optimizer":optimizer.state_dict(),"scaler":scaler.state_dict()}
+                   "optimizer":optimizer.state_dict(),"scaler":scaler.state_dict(),
+                   "git_commit":source_commit,"manifest_hashes":manifest_hashes,"torch_rng_state":torch.get_rng_state()}
             atomic_save(out/"latest.pt",state)
-            if improved: atomic_save(out/"best.pt",state)
+            if improved:
+                atomic_save(out/"best.pt",{k:v for k,v in state.items() if k not in ("optimizer","scaler","torch_rng_state")})
             metrics={"project":"TRIAD Native V2","epoch":epoch,"validation_loss":value,
                      "best_loss":best,"train_loss":(totals[0]/totals[1]).item(),
                      "validation_by_group":{k:sums[k]/ns[k] for k in ns},
                      "validation_counts":dict(ns),"train_counts":{"|".join(k):v for k,v in counts.items()},
-                     "classes":classes,"architecture":"conditioned native GRU with spectral refinement",
+                     "classes":classes,"git_commit":source_commit,"manifest_hashes":manifest_hashes,"config":cfg,"architecture":"conditioned native GRU with spectral refinement",
                      "dataset":"AI4Bharat Rasa Hindi when using the provided preparation script"}
             (out/"training_metadata.json").write_text(json.dumps(metrics,indent=2))
             print(json.dumps(metrics,ensure_ascii=False),flush=True)

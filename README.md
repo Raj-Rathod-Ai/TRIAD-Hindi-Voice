@@ -48,3 +48,19 @@ python -m triad_voice.v2_speak --checkpoint /path/v2_models/best.pt --gender fem
 Set HF_TOKEN securely through environment or notebook secrets. Add `--hub-repo owner/private-repo` for periodic private backups. To continue a V2 run, pass `--resume /path/v2_models/latest.pt` instead of `--warm-start`; the configured number of epochs is additional. Optimizer state is restored, but exact RNG/sampler state continuation is not guaranteed.
 
 The V2 architecture still uses Griffin-Lim waveform reconstruction, not a learned vocoder. The style labels come from the dataset (e.g. CONV, HAPPY, SAD, ANGER, FEAR, SURPRISE, DISGUST, BOOK, NEWS). Warm/gentle and storytelling are not verified emotion labels, and multiple consistent speaker identities are not supported because speaker IDs were not available. Speed is approximate spectrogram-time interpolation. Naturalness and emotion recognition must be evaluated on generated audio. The new training path requires GPU runtime verification.
+
+## Native vocoder and persistent voice service
+
+The new optional waveform generator is a trainable convolutional upsampler with residual blocks, multi-resolution spectral loss and a two-scale waveform discriminator. Train it from the same authorized 24 kHz audio; no pretrained TTS or commercial API is needed. This is an experimental vocoder, not a measured commercial-quality model.
+
+```bash
+python -m triad_voice.vocoder_train --dataset /path/v2_dataset --output /path/vocoder --hub-repo owner/private-model
+python -m triad_voice.benchmark --acoustic /path/v2_models/best.pt --vocoder /path/vocoder/best.pt --output sample.wav
+pip install -r requirements-service.txt
+# Set TRIAD_API_TOKEN securely to a random secret >=24 characters.
+python -m triad_voice.server --acoustic /path/v2_models/best.pt --vocoder /path/vocoder/best.pt
+```
+
+The acoustic and vocoder checkpoints have separate optimizer states and inference-only best weights. Acoustic backup is at the Hub repository root; vocoder backup is in its `vocoder/` subfolder. Source and config are tracked by Git commit. Data fingerprints are recorded for acoustic runs; identical optimizer/RNG continuation across multiple devices is not guaranteed. The vocoder currently trains on one GPU while the acoustic trainer supports DDP.
+
+WebSocket: connect to `ws://127.0.0.1:8765/v1/tts/ws` with Authorization: Bearer <your-token>. Send a JSON object containing text, gender, style and optional speed. Receive a start JSON message with PCM format, segment metadata, binary signed 16-bit little-endian mono PCM audio at 24 kHz, then a done message. The server loads models once and serializes generation. It streams sentence segments, not incremental decoder frames. Use a local trusted client; do not expose the service publicly without a secure authenticated TLS proxy, rate limiting and operational review. TTS is not speech recognition or a conversational agent; integrate those separately. Benchmark real-time factor and first segment latency before claiming real-time performance.
