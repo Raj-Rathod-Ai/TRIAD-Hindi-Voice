@@ -1,0 +1,5 @@
+torch>=2.4
+numpy>=1.26
+soundfile>=0.12
+huggingface-hub==0.36.2
+datasets[audio]==3.6.0
