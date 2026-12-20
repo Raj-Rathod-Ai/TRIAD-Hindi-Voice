@@ -1,0 +1,98 @@
+{
+  "FRIDAY1": {
+    "role": "TTS",
+    "source": "ai4bharat/indic-parler-tts"
+  },
+  "FRIDAY2": {
+    "role": "TTS",
+    "source": "ai4bharat/IndicF5"
+  },
+  "FRIDAY3": {
+    "role": "TTS",
+    "source": "hexgrad/Kokoro-82M"
+  },
+  "FRIDAY4": {
+    "role": "TTS",
+    "source": "facebook/mms-tts-hin"
+  },
+  "JARVIS1": {
+    "role": "ASR",
+    "source": "openai/whisper-large-v3"
+  },
+  "JARVIS2": {
+    "role": "ASR",
+    "source": "openai/whisper-large-v3-turbo"
+  },
+  "JARVIS3": {
+    "role": "ASR",
+    "source": "ai4bharat/indic-conformer-600m-multilingual"
+  },
+  "JARVIS4": {
+    "role": "ASR",
+    "source": "facebook/mms-1b-all"
+  },
+  "LOKI1": {
+    "role": "Speech translation",
+    "source": "facebook/seamless-m4t-v2-large"
+  },
+  "STRANGE1": {
+    "role": "Speech conversation",
+    "source": "kyutai/moshiko-pytorch-bf16"
+  },
+  "VISION1": {
+    "role": "Audio understanding",
+    "source": "Qwen/Qwen2-Audio-7B-Instruct"
+  },
+  "EDITH1": {
+    "role": "Audio understanding",
+    "source": "microsoft/wavlm-base-plus"
+  },
+  "WANDA1": {
+    "role": "Emotion",
+    "source": "iic/emotion2vec_plus_large"
+  },
+  "VISION2": {
+    "role": "Speaker analysis",
+    "source": "speechbrain/spkrec-ecapa-voxceleb"
+  },
+  "HULK1": {
+    "role": "Speech encoder",
+    "source": "facebook/hubert-base-ls960"
+  },
+  "HULK2": {
+    "role": "Speech encoder",
+    "source": "facebook/wav2vec2-xls-r-300m"
+  },
+  "CORTEX1": {
+    "role": "Codec",
+    "source": "facebook/encodec_24khz"
+  },
+  "CORTEX2": {
+    "role": "Codec",
+    "source": "kyutai/mimi"
+  },
+  "SHURI1": {
+    "role": "Vocoder",
+    "source": "charactr/vocos-mel-24khz"
+  },
+  "SHURI2": {
+    "role": "Vocoder",
+    "source": "nvidia/bigvgan_v2_24khz_100band_256x"
+  },
+  "STARK1": {
+    "role": "Text intelligence",
+    "source": "Qwen/Qwen2.5-1.5B-Instruct"
+  },
+  "LOKI2": {
+    "role": "Text intelligence",
+    "source": "ai4bharat/indictrans2-indic-en-dist-200M"
+  },
+  "STARK2": {
+    "role": "Text intelligence",
+    "source": "google/byt5-small"
+  },
+  "THOR1": {
+    "role": "Speech enhancement",
+    "source": "speechbrain/metricgan-plus-voicebank"
+  }
+}
